@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 1.1.0 - 11/15/26
+## 1.0.1 - 11/15/26
 
 - Fix `renet2_netcode::NetcodeServerTransport` events to properly attribute disconnects to clients that manually disconnect.
 - Update `quinn` to v0.11.12.
