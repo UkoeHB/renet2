@@ -3,7 +3,7 @@ use std::{io, net::SocketAddr, time::Duration};
 use renetcode2::{NETCODE_MAX_PACKET_BYTES, NETCODE_USER_DATA_BYTES, NetcodeServer, ServerConfig, ServerResult};
 use renetcode2::{ServerAuthentication, ServerSocketConfig};
 
-use renet2::{ClientId, RenetServer};
+use renet2::{ClientId, DisconnectReason, RenetServer};
 
 use super::{NetcodeTransportError, ServerSocket};
 
@@ -314,7 +314,11 @@ fn handle_server_result(server_result: ServerResult, sockets: &mut [Box<dyn Serv
             addr,
             payload,
             socket_id,
+            disconnected_by_client,
         } => {
+            if disconnected_by_client {
+                reliable_server.disconnect_with_reason(client_id, DisconnectReason::DisconnectedByClient);
+            }
             reliable_server.remove_connection(client_id);
             if let Some(payload) = payload {
                 send_packet(sockets, payload, socket_id, addr);

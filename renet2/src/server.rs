@@ -145,8 +145,13 @@ impl RenetServer {
 
     /// Disconnects a client, it does nothing if the client does not exist.
     pub fn disconnect(&mut self, client_id: ClientId) {
+        self.disconnect_with_reason(client_id, DisconnectReason::DisconnectedByServer);
+    }
+
+    /// Disconnects a client with a specific reason, it does nothing if the client does not exist.
+    pub fn disconnect_with_reason(&mut self, client_id: ClientId, reason: DisconnectReason) {
         if let Some(connection) = self.connections.get_mut(&client_id) {
-            connection.disconnect_with_reason(DisconnectReason::DisconnectedByServer)
+            connection.disconnect_with_reason(reason)
         }
     }
 

@@ -138,6 +138,9 @@ pub enum ServerResult<'a, 's> {
         socket_id: usize,
         addr: SocketAddr,
         payload: Option<&'s mut [u8]>,
+        /// Tracks whether a disconnect event was caused by a client's manual disconnect.
+        /// Useful for logging.
+        disconnected_by_client: bool,
     },
 }
 
@@ -618,6 +621,7 @@ impl NetcodeServer {
                             socket_id,
                             addr,
                             payload: None,
+                            disconnected_by_client: true,
                         });
                     }
                     Packet::Payload(payload) => {
@@ -858,6 +862,7 @@ impl NetcodeServer {
                         socket_id,
                         addr,
                         payload: None,
+                        disconnected_by_client: false,
                     };
                 }
                 Ok(len) => len,
@@ -868,6 +873,7 @@ impl NetcodeServer {
                 socket_id,
                 addr,
                 payload: Some(&mut self.out[..len]),
+                disconnected_by_client: false,
             };
         }
 
@@ -915,7 +921,7 @@ impl NetcodeServer {
         find_client_slot_by_id(&self.clients, client_id).is_some()
     }
 
-    /// Disconnect an client and returns its address and a disconnect packet to be sent to them.
+    /// Disconnect a client and returns its address and a disconnect packet to be sent to them.
     // TODO: we can return Result<PacketToSend, NetcodeError>
     //       but the library user would need to be aware that he has to run
     //       the same code as Result::ClientDisconnected
@@ -937,6 +943,7 @@ impl NetcodeServer {
                         socket_id: client.socket_id,
                         addr: client.addr,
                         payload: None,
+                        disconnected_by_client: false,
                     };
                 }
                 Ok(len) => len,
@@ -946,6 +953,7 @@ impl NetcodeServer {
                 socket_id: client.socket_id,
                 addr: client.addr,
                 payload: Some(&mut self.out[..len]),
+                disconnected_by_client: false,
             };
         }
 

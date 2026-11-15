@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.1.0 - 11/15/26
+
+- Fix `renet2_netcode::NetcodeServerTransport` events to properly attribute disconnects to clients that manually disconnect.
+
+
 ## 1.0.0 - 10/16/26
 
 - Remove sequences from unreliable packets and acks in the `renet2` reliability layer. **Breaking change to packet serialization**
