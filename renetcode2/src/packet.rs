@@ -254,7 +254,9 @@ impl<'a> Packet<'a> {
 
             match encrypted {
                 true => encrypt_in_place(&mut buffer[start..end + NETCODE_MAC_BYTES], sequence, private_key, &aad)?,
-                false => encode_in_place(&mut buffer[start..end + NETCODE_MAC_BYTES], protocol_id),
+                false => {
+                    encode_in_place(&mut buffer[start..end + NETCODE_MAC_BYTES], protocol_id).map_err(|()| NetcodeError::CryptoError)?
+                }
             }
 
             Ok(end + NETCODE_MAC_BYTES)
@@ -275,7 +277,7 @@ impl<'a> Packet<'a> {
         }
 
         let prefix_byte = buffer[0];
-        let (packet_type, sequence_len) = decode_prefix(prefix_byte);
+        let (packet_type, sequence_len) = decode_prefix(prefix_byte)?;
         let packet_type = PacketType::from_u8(packet_type)?;
 
         if matches!(packet_type, PacketType::ConnectionRequest) {
@@ -307,6 +309,9 @@ impl<'a> Packet<'a> {
                 replay_protection.advance_sequence(sequence);
             }
 
+            if buffer.len() < NETCODE_MAC_BYTES {
+                return Err(NetcodeError::PacketTooSmall);
+            }
             let packet = Packet::read(packet_type, &buffer[read_pos..buffer.len() - NETCODE_MAC_BYTES])?;
             Ok((sequence, packet))
         } else {
@@ -321,7 +326,7 @@ impl<'a> Packet<'a> {
         }
 
         let prefix_byte = buffer[0];
-        let (packet_type, _) = decode_prefix(prefix_byte);
+        let (packet_type, _) = decode_prefix(prefix_byte)?;
         PacketType::from_u8(packet_type)
     }
 }
@@ -370,8 +375,12 @@ fn get_additional_data(prefix: u8, protocol_id: u64) -> [u8; 13 + 8 + 1] {
     buffer
 }
 
-fn decode_prefix(value: u8) -> (u8, usize) {
-    ((value & 0xF), (value >> 4) as usize)
+fn decode_prefix(value: u8) -> Result<(u8, usize), NetcodeError> {
+    let res = ((value & 0xF), (value >> 4) as usize);
+    if res.1 > 8 {
+        return Err(NetcodeError::InvalidSequence);
+    }
+    Ok(res)
 }
 
 fn encode_prefix(value: u8, sequence: u64) -> u8 {
@@ -399,7 +408,7 @@ fn write_sequence(out: &mut impl io::Write, seq: u64) -> Result<usize, io::Error
 
 fn read_sequence(source: &mut impl io::Read, len: usize) -> Result<u64, io::Error> {
     let mut seq_scratch = [0; 8];
-    source.read_exact(&mut seq_scratch[0..len])?;
+    source.read_exact(&mut seq_scratch[0..len.min(8)])?;
     Ok(u64::from_le_bytes(seq_scratch))
 }
 
@@ -462,7 +471,7 @@ mod tests {
         write_sequence(&mut buffer, sequence).unwrap();
 
         let prefix = encode_prefix(packet_type, sequence);
-        let (d_packet_type, sequence_len) = decode_prefix(prefix);
+        let (d_packet_type, sequence_len) = decode_prefix(prefix).unwrap();
         assert_eq!(packet_type, d_packet_type);
         assert_eq!(buffer.len(), sequence_len);
 

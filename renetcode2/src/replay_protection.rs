@@ -22,11 +22,15 @@ impl ReplayProtection {
     }
 
     pub fn already_received(&self, sequence: u64) -> bool {
+        if sequence > u64::MAX - NETCODE_REPLAY_BUFFER_SIZE as u64 {
+            // Invalid sequences treated as 'already-received'.
+            return true;
+        }
         if sequence + NETCODE_REPLAY_BUFFER_SIZE as u64 <= self.most_recent_sequence {
             return true;
         }
 
-        let index = sequence as usize % NETCODE_REPLAY_BUFFER_SIZE;
+        let index = (sequence % NETCODE_REPLAY_BUFFER_SIZE as u64) as usize;
         if self.received_packet[index] == EMPTY {
             return false;
         }
@@ -43,7 +47,7 @@ impl ReplayProtection {
             self.most_recent_sequence = sequence;
         }
 
-        let index = sequence as usize % NETCODE_REPLAY_BUFFER_SIZE;
+        let index = (sequence % NETCODE_REPLAY_BUFFER_SIZE as u64) as usize;
         self.received_packet[index] = sequence;
     }
 }

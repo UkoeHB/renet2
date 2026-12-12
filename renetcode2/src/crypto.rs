@@ -4,6 +4,9 @@ use chacha20poly1305::{AeadInPlace, ChaCha20Poly1305, Error as CryptoError, Key,
 use crate::{ENCODED_PACKET_TAG_BYTES, NETCODE_MAC_BYTES};
 
 pub fn decode_and_check_buffer(buffer: &[u8], protocol_id: u64) -> Result<(), ()> {
+    if buffer.len() < ENCODED_PACKET_TAG_BYTES {
+        return Err(());
+    }
     let (_, buffer_tag) = buffer.split_at(buffer.len() - ENCODED_PACKET_TAG_BYTES);
     let protocol_tag = u64::from_le_bytes(buffer_tag.try_into().unwrap());
 
@@ -15,6 +18,9 @@ pub fn decode_and_check_buffer(buffer: &[u8], protocol_id: u64) -> Result<(), ()
 }
 
 pub fn dencrypted_in_place(buffer: &mut [u8], sequence: u64, private_key: &[u8; 32], aad: &[u8]) -> Result<(), CryptoError> {
+    if buffer.len() < NETCODE_MAC_BYTES {
+        return Err(CryptoError);
+    }
     let mut nonce = [0; 12];
     nonce[4..12].copy_from_slice(&sequence.to_le_bytes());
     let nonce = Nonce::from(nonce);
@@ -28,6 +34,9 @@ pub fn dencrypted_in_place(buffer: &mut [u8], sequence: u64, private_key: &[u8; 
 }
 
 pub fn dencrypted_in_place_xnonce(buffer: &mut [u8], xnonce: &[u8; 24], private_key: &[u8; 32], aad: &[u8]) -> Result<(), CryptoError> {
+    if buffer.len() < NETCODE_MAC_BYTES {
+        return Err(CryptoError);
+    }
     let xnonce = XNonce::from_slice(xnonce);
     let (buffer, tag) = buffer.split_at_mut(buffer.len() - NETCODE_MAC_BYTES);
     let tag = Tag::from_slice(tag);
@@ -38,12 +47,19 @@ pub fn dencrypted_in_place_xnonce(buffer: &mut [u8], xnonce: &[u8; 24], private_
     cipher.decrypt_in_place_detached(xnonce, aad, buffer, tag)
 }
 
-pub fn encode_in_place(buffer: &mut [u8], protocol_id: u64) {
+pub fn encode_in_place(buffer: &mut [u8], protocol_id: u64) -> Result<(), ()> {
+    if buffer.len() < ENCODED_PACKET_TAG_BYTES {
+        return Err(());
+    }
     let (_, buffer_tag) = buffer.split_at_mut(buffer.len() - ENCODED_PACKET_TAG_BYTES);
     buffer_tag.copy_from_slice(&protocol_id.to_le_bytes());
+    Ok(())
 }
 
 pub fn encrypt_in_place(buffer: &mut [u8], sequence: u64, key: &[u8; 32], aad: &[u8]) -> Result<(), CryptoError> {
+    if buffer.len() < NETCODE_MAC_BYTES {
+        return Err(CryptoError);
+    }
     let mut nonce = [0; 12];
     nonce[4..12].copy_from_slice(&sequence.to_le_bytes());
     let nonce = Nonce::from(nonce);
@@ -58,6 +74,9 @@ pub fn encrypt_in_place(buffer: &mut [u8], sequence: u64, key: &[u8; 32], aad: &
 }
 
 pub fn encrypt_in_place_xnonce(buffer: &mut [u8], xnonce: &[u8; 24], key: &[u8; 32], aad: &[u8]) -> Result<(), CryptoError> {
+    if buffer.len() < NETCODE_MAC_BYTES {
+        return Err(CryptoError);
+    }
     let (buffer, buffer_tag) = buffer.split_at_mut(buffer.len() - NETCODE_MAC_BYTES);
 
     let xnonce = XNonce::from_slice(xnonce);
@@ -91,7 +110,7 @@ mod tests {
         let data_len = data.len();
         data.extend_from_slice(&[0u8; ENCODED_PACKET_TAG_BYTES]);
 
-        encode_in_place(&mut data, protocol_id);
+        encode_in_place(&mut data, protocol_id).unwrap();
         decode_and_check_buffer(&data, protocol_id).unwrap();
         assert_eq!(&data[..data_len], b"some packet data");
     }

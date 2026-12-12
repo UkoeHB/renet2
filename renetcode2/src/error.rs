@@ -10,6 +10,8 @@ pub enum NetcodeError {
     UnavailablePrivateKey,
     /// The type of the packet is invalid.
     InvalidPacketType,
+    /// The sequence of the packet is invalid.
+    InvalidSequence,
     /// The connect token has an invalid protocol id.
     InvalidProtocolID,
     /// The connect token has an invalid version.
@@ -51,6 +53,7 @@ impl fmt::Display for NetcodeError {
         match *self {
             UnavailablePrivateKey => write!(fmt, "no private key was found for this address"),
             InvalidPacketType => write!(fmt, "invalid packet type"),
+            InvalidSequence => write!(fmt, "invalid sequence"),
             InvalidProtocolID => write!(fmt, "invalid protocol id"),
             InvalidSocketId => write!(fmt, "invalid socket id"),
             InvalidVersion => write!(fmt, "invalid version info"),

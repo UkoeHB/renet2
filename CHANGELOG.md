@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## WIP
+
+- Fix potential panics in `renetcode2`: [GHSA-p4vx-8g65-v56q](https://github.com/UkoeHB/renet2/security/advisories/GHSA-p4vx-8g65-v56q).
+
+
 ## 1.0.1 - 11/15/26
 
 - Fix `renet2_netcode::NetcodeServerTransport` events to properly attribute disconnects to clients that manually disconnect.
