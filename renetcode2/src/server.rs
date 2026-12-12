@@ -48,6 +48,7 @@ struct ConnectTokenEntry {
     socket_id: usize,
     address: SocketAddr,
     mac: [u8; NETCODE_MAC_BYTES],
+    abandoned: bool,
 }
 
 /// Return value of `NetcodeServer::find_or_add_connect_token_entry`
@@ -57,6 +58,8 @@ enum AddTokenResult {
     Added,
     /// The token is already registered under the same address
     HasEntry,
+    /// The token is already registered under the same address and was abandoned.
+    HasEntryAbandoned,
     /// The token is already registered under a different address
     HasEntryOtherAddr,
     /// There are no token slots available (all are filled with non-expired tokens)
@@ -262,7 +265,7 @@ impl NetcodeServer {
         self.current_time
     }
 
-    fn find_or_add_connect_token_entry(&mut self, new_entry: ConnectTokenEntry) -> AddTokenResult {
+    fn find_or_add_connect_token_entry(&mut self, new_entry: &ConnectTokenEntry) -> AddTokenResult {
         let mut to_add = None;
         let expire_ref = self.current_time.as_secs();
 
@@ -272,6 +275,9 @@ impl NetcodeServer {
                 Some(e) => {
                     if e.mac == new_entry.mac {
                         if (e.socket_id == new_entry.socket_id) && (e.address == new_entry.address) {
+                            if e.abandoned {
+                                return AddTokenResult::HasEntryAbandoned;
+                            }
                             return AddTokenResult::HasEntry;
                         }
                         return AddTokenResult::HasEntryOtherAddr;
@@ -286,11 +292,26 @@ impl NetcodeServer {
             }
         }
         if let Some(index) = to_add {
-            self.connect_token_entries[index] = Some(new_entry);
+            self.connect_token_entries[index] = Some(*new_entry);
             return AddTokenResult::Added;
         }
 
         AddTokenResult::NoSlots
+    }
+
+    /// Returns the number of newly-abandoned entries that match the keep-token's address but not its mac.
+    fn abandon_other_connect_token_entries(&mut self, to_keep: &ConnectTokenEntry) -> usize {
+        let mut count = 0;
+        for entry in self.connect_token_entries.iter_mut() {
+            let Some(e) = entry else { continue };
+            if e.socket_id != to_keep.socket_id || e.address != to_keep.address || e.mac == to_keep.mac || e.abandoned {
+                continue;
+            }
+            e.abandoned = true;
+            count += 1;
+        }
+
+        count
     }
 
     /// Returns the user data from the connected client.
@@ -437,11 +458,23 @@ impl NetcodeServer {
             address: addr,
             expires: expire_timestamp,
             mac,
+            abandoned: false,
         };
 
-        let new_token_entry = match self.find_or_add_connect_token_entry(connect_token_entry) {
+        let new_token_entry = match self.find_or_add_connect_token_entry(&connect_token_entry) {
             AddTokenResult::Added => true,
             AddTokenResult::HasEntry => false,
+            AddTokenResult::HasEntryAbandoned => {
+                log::warn!(
+                    "Connection request denied: connect token already has an entry and was abandoned in favor of \
+                    a new token"
+                );
+                return Ok(ServerResult::ConnectionDenied {
+                    addr,
+                    socket_id,
+                    payload: None,
+                });
+            }
             AddTokenResult::HasEntryOtherAddr => {
                 log::warn!("Connection request denied: connect token already has an entry for a different address");
                 return Ok(ServerResult::ConnectionDenied {
@@ -495,13 +528,41 @@ impl NetcodeServer {
 
         log::trace!("Connection request from Client {}", connect_token.client_id);
 
+        let new_connection = Connection {
+            confirmed: false,
+            sequence: 0,
+            client_id: connect_token.client_id,
+            last_packet_received_time: self.current_time,
+            last_packet_send_time: self.current_time,
+            socket_id,
+            addr,
+            state: ConnectionState::PendingResponse,
+            send_key: connect_token.server_to_client_key,
+            receive_key: connect_token.client_to_server_key,
+            timeout_seconds: connect_token.timeout_seconds,
+            expire_timestamp,
+            user_data: connect_token.user_data,
+            replay_protection: ReplayProtection::new(),
+        };
+
+        // We only add a pending client if it's associated with a new connect token entry. Token
+        // entry lifetimes are scoped to the lifetime of the pending client added at the same time
+        // since sequences reset on adding a new Connection (don't want to replay sequences with the
+        // same token).
+        let mut need_abandon = false;
         let pending = match self.pending_clients.entry((socket_id, addr)) {
-            Occupied(entry) => entry.into_mut(),
+            Occupied(mut entry) => {
+                // It's possible the connecting client needed to get a new connect token while the previous
+                // pending connection was still hanging. The old token needs to be marked abandoned so
+                // it won't be accepted again (which would reset sequences).
+                if new_token_entry {
+                    need_abandon = true;
+                    *entry.get_mut() = new_connection;
+                }
+
+                entry.into_mut()
+            }
             Vacant(entry) => {
-                // We only add a pending client if it's associated with a new connect token entry. Token
-                // entry lifetimes are scoped to the lifetime of the pending client added at the same time
-                // since sequences reset on adding a new Connection (don't want to replay sequences with the
-                // same token).
                 if !new_token_entry {
                     log::warn!(
                         "Connection request denied: connect token has an entry but its corresponding pending \
@@ -514,26 +575,21 @@ impl NetcodeServer {
                     });
                 }
 
-                entry.insert(Connection {
-                    confirmed: false,
-                    sequence: 0,
-                    client_id: connect_token.client_id,
-                    last_packet_received_time: self.current_time,
-                    last_packet_send_time: self.current_time,
-                    socket_id,
-                    addr,
-                    state: ConnectionState::PendingResponse,
-                    send_key: connect_token.server_to_client_key,
-                    receive_key: connect_token.client_to_server_key,
-                    timeout_seconds: connect_token.timeout_seconds,
-                    expire_timestamp,
-                    user_data: connect_token.user_data,
-                    replay_protection: ReplayProtection::new(),
-                })
+                entry.insert(new_connection)
             }
         };
         pending.last_packet_received_time = self.current_time;
         pending.last_packet_send_time = self.current_time;
+
+        if need_abandon {
+            let abandoned = self.abandon_other_connect_token_entries(&connect_token_entry);
+            if abandoned != 1 {
+                log::error!(
+                    "Unexpected error on connection request: pending client exists and connect token is new \
+                    but there are {abandoned} existing connect token to abandon instead of 1."
+                );
+            }
+        }
 
         Ok(ServerResult::ConnectionAccepted {
             client_id: connect_token.client_id,
@@ -1131,6 +1187,149 @@ mod tests {
         assert!(matches!(result, ServerResult::ConnectionDenied { .. }));
     }
 
+    // Replace a pending connection with a fresh token.
+    #[test]
+    fn server_connection_with_pending_replacement() {
+        let expire_seconds = 3;
+        let mut server = new_server(expire_seconds);
+        let server_addresses: Vec<SocketAddr> = server.addresses(0);
+        let user_data = generate_random_bytes();
+        let client_id = 4;
+        let timeout_seconds = 5;
+        let client_addr: SocketAddr = "127.0.0.1:3000".parse().unwrap();
+        let connect_token1 = ConnectToken::generate(
+            Duration::ZERO,
+            TEST_PROTOCOL_ID,
+            expire_seconds as u64,
+            client_id,
+            timeout_seconds,
+            0,
+            server_addresses.clone(),
+            Some(&user_data),
+            TEST_KEY,
+        )
+        .unwrap();
+        let connect_token2 = ConnectToken::generate(
+            Duration::ZERO,
+            TEST_PROTOCOL_ID,
+            expire_seconds as u64,
+            client_id,
+            timeout_seconds,
+            0,
+            server_addresses,
+            Some(&user_data),
+            TEST_KEY,
+        )
+        .unwrap();
+
+        // Connection 1 with token 1, abandoned after initially sending the request
+        {
+            let client_auth1 = ClientAuthentication::Secure {
+                connect_token: connect_token1,
+            };
+            let mut client = NetcodeClient::new(Duration::ZERO, client_auth1.clone()).unwrap();
+            client.update(Duration::ZERO);
+            let (client_packet, _) = client.generate_ping().unwrap();
+
+            let result = server.process_packet(0, client_addr, client_packet);
+            assert!(matches!(result, ServerResult::ConnectionAccepted { .. }));
+        }
+
+        // Connection 2 with token 2
+        let client_auth2 = ClientAuthentication::Secure {
+            connect_token: connect_token2,
+        };
+        let mut client = NetcodeClient::new(Duration::ZERO, client_auth2.clone()).unwrap();
+        client.update(Duration::ZERO);
+        let (client_packet, _) = client.generate_ping().unwrap();
+
+        let result = server.process_packet(0, client_addr, client_packet);
+        assert!(matches!(result, ServerResult::ConnectionAccepted { .. }));
+        match result {
+            ServerResult::ConnectionAccepted { payload, .. } => client.process_packet(payload),
+            _ => unreachable!(),
+        };
+
+        assert!(!client.is_connected());
+        client.update(Duration::ZERO);
+        let (client_packet, _) = client.generate_ping().unwrap();
+        let result = server.process_packet(0, client_addr, client_packet);
+
+        match result {
+            ServerResult::ClientConnected {
+                socket_id,
+                client_id: r_id,
+                user_data: r_data,
+                payload,
+                ..
+            } => {
+                assert_eq!(socket_id, 0);
+                assert_eq!(client_id, r_id);
+                assert_eq!(user_data, *r_data);
+                client.process_packet(payload)
+            }
+            _ => unreachable!(),
+        };
+
+        assert!(client.is_connected());
+
+        for _ in 0..3 {
+            let payload = [7u8; 300];
+            let (_, _, packet) = server.generate_payload_packet(0, client_id, &payload).unwrap();
+            let result_payload = client.process_packet(packet).unwrap();
+            assert_eq!(payload, result_payload);
+        }
+
+        let result = server.update_client(0, client_id);
+        assert_eq!(result, ServerResult::None);
+        server.update(NETCODE_SEND_RATE);
+
+        let result = server.update_client(0, client_id);
+        assert_eq!(result, ServerResult::None);
+
+        let result = server.generate_client_ping(0, client_id);
+        match result {
+            ServerResult::PacketToSend { payload, .. } => {
+                assert!(client.process_packet(payload).is_none());
+            }
+            _ => unreachable!(),
+        }
+
+        let client_payload = [2u8; 300];
+        let (_, packet) = client.generate_payload_packet(&client_payload).unwrap();
+
+        match server.process_packet(0, client_addr, packet) {
+            ServerResult::Payload { client_id: id, payload } => {
+                assert_eq!(id, client_id);
+                assert_eq!(client_payload, payload);
+            }
+            _ => unreachable!(),
+        }
+
+        assert!(server.is_client_connected(client_id));
+        let result = server.disconnect(client_id);
+        match result {
+            ServerResult::ClientDisconnected {
+                payload: Some(payload), ..
+            } => {
+                assert!(client.is_connected());
+                assert!(client.process_packet(payload).is_none());
+                assert!(!client.is_connected());
+            }
+            _ => unreachable!(),
+        }
+
+        assert!(!server.is_client_connected(client_id));
+
+        // CLIENT CANNOT REUSE CONNECT TOKEN
+        let mut client = NetcodeClient::new(Duration::ZERO, client_auth2).unwrap();
+        client.update(Duration::ZERO);
+        let (client_packet, _) = client.generate_ping().unwrap();
+
+        let result = server.process_packet(0, client_addr, client_packet);
+        assert!(matches!(result, ServerResult::ConnectionDenied { .. }));
+    }
+
     #[test]
     fn connect_token_already_used() {
         let mut server = new_server(3);
@@ -1141,16 +1340,17 @@ mod tests {
             socket_id: 0,
             address: client_addr,
             mac: generate_random_bytes(),
+            abandoned: false,
         };
         // Allow first entry
-        assert_eq!(server.find_or_add_connect_token_entry(connect_token), AddTokenResult::Added);
+        assert_eq!(server.find_or_add_connect_token_entry(&connect_token), AddTokenResult::Added);
         // Allow same token with the same address
-        assert_eq!(server.find_or_add_connect_token_entry(connect_token), AddTokenResult::HasEntry);
+        assert_eq!(server.find_or_add_connect_token_entry(&connect_token), AddTokenResult::HasEntry);
 
         // Don't allow same token with different socket id
         connect_token.socket_id = 1;
         assert_eq!(
-            server.find_or_add_connect_token_entry(connect_token),
+            server.find_or_add_connect_token_entry(&connect_token),
             AddTokenResult::HasEntryOtherAddr
         );
         connect_token.socket_id = 0;
@@ -1158,7 +1358,7 @@ mod tests {
         // Don't allow same token with different address
         connect_token.address = "127.0.0.1:3001".parse().unwrap();
         assert_eq!(
-            server.find_or_add_connect_token_entry(connect_token),
+            server.find_or_add_connect_token_entry(&connect_token),
             AddTokenResult::HasEntryOtherAddr
         );
     }

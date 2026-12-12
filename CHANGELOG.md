@@ -4,6 +4,7 @@
 
 - Fix potential panics in `renetcode2`: [GHSA-p4vx-8g65-v56q](https://github.com/UkoeHB/renet2/security/advisories/GHSA-p4vx-8g65-v56q).
 - Fix client zombification issue in `renetcode2`: [GHSA-35rr-vvh3-mj56](https://github.com/UkoeHB/renet2/security/advisories/GHSA-35rr-vvh3-mj56).
+- Fix pending client handling when a pending client restarts with a new connect token.
 
 
 ## 1.0.1 - 11/15/26
