@@ -608,7 +608,12 @@ impl NetcodeServer {
                 packet.packet_type()
             );
 
-            client.last_packet_received_time = self.current_time;
+            if !matches!(packet, Packet::ConnectionRequest { .. }) {
+                // Once connected, client keepalive must only be tied to authenticated packets otherwise
+                // someone spoofing the client's address can zombify the connection after the real client
+                // disconnects (which traps a client slot).
+                client.last_packet_received_time = self.current_time;
+            }
             match client.state {
                 ConnectionState::Connected => match packet {
                     Packet::Disconnect => {
